@@ -67,12 +67,13 @@ export class EarthGalleryInteraction {
     this.raycaster.setFromCamera(this.pointer, camera);
     const obstruction = this.raycaster.intersectObject(this.theme.earth.surface, false)[0];
     const satellites = this.theme.satellites.satellites;
-    // Actual spheres and number badges take priority over neighbouring halos.
+    // Spacecraft parts take priority over neighbouring entry halos.
     const direct = this.raycaster.intersectObjects(satellites, true)[0];
     if (direct) {
       if (obstruction && obstruction.distance < direct.distance) return false;
-      const sphere = direct.object.isSprite ? direct.object.parent : direct.object;
-      return this.galleries.has(sphere.userData.number) ? sphere.userData.number : false;
+      let satellite = direct.object;
+      while (satellite && !this.galleries.has(satellite.userData.number)) satellite = satellite.parent;
+      return satellite?.userData.number ?? false;
     }
     const targets = [];
     for (const sphere of satellites) {
@@ -89,7 +90,10 @@ export class EarthGalleryInteraction {
       targets.push({ number: sphere.userData.number, distance: hitDistance });
     }
     targets.sort((a, b) => a.distance - b.distance);
-    return targets[0]?.number ?? false;
+    // Existing spacecraft and their entry halos retain selection priority.
+    // The Cradle Gateway is routed separately from gallery entry.
+    return targets[0]?.number ?? (this.theme.cradleGateway?.hit(this.raycaster,obstruction?.distance)
+      ? this.theme.cradleGateway.id : false);
   }
 
   down(event) {
@@ -160,6 +164,10 @@ export class EarthGalleryInteraction {
       || this.director.position.distanceTo(click.position) > 0.08
       || this.director.mode !== "explore" || this.director.isInJourney() || this.hit(event) !== click.satellite) return;
     event.preventDefault();
+    if(click.satellite===this.theme.cradleGateway?.id) {
+      this.theme.cradleGateway.select();
+      return;
+    }
     this.open(click.satellite);
   }
 

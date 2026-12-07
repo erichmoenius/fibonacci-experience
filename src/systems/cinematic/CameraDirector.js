@@ -4,6 +4,7 @@ import { FlightSystem } from "./FlightSystem";
 import { Flight } from "./Flight";
 import { FreeFlight } from "./FreeFlight";
 import { TravelerMode } from "./TravelerMode";
+import { WheelZoomIntent } from "./WheelZoomIntent.js";
 
 // =====================================================
 // CAMERA MODES
@@ -92,6 +93,7 @@ export default class CameraDirector {
     // -------------------------------------------------
 
     this.freeFlight = new FreeFlight(this.travelerMode, canvas);
+    this.wheelZoom = new WheelZoomIntent();
     this.exploreTravel = null;
     this.strafeRight = new THREE.Vector3();
 
@@ -238,6 +240,7 @@ export default class CameraDirector {
   // =====================================================
 
   setMode(mode) {
+    this.wheelZoom.cancel();
     if (this.mode === mode) {
       if (mode === CameraMode.EXPLORE) {
         this.freeFlight.start();
@@ -285,6 +288,7 @@ export default class CameraDirector {
   }
 
   setExploreTravel(flight) {
+    this.wheelZoom.configure(null);
     this.arrivalIdleStart = undefined;
     this.exploreTravel = flight;
     this.freeFlight.galaxyPrecisionStrafe = Boolean(flight && flight.kind !== "heliocentric");
@@ -502,6 +506,7 @@ export default class CameraDirector {
         this.currentTarget.copy(flight.lookTarget);
         this.lookTarget.copy(this.currentTarget);
       }
+      this.applyWheelZoom(this.wheelDelta);
       // No global idle float, yaw, or depth input on the fixed Planetary orbit.
       this.channels.cinematic.set(0, 0, 0);
       this.applyComputedPosition();
@@ -589,7 +594,46 @@ export default class CameraDirector {
     // APPLY
     // -------------------------------------------------
 
+    this.applyWheelZoom(this.wheelDelta);
     this.applyComputedPosition();
+  }
+
+  canWheelZoom() {
+    const pointer = this.freeFlight.pointer;
+    const flight = this.exploreTravel;
+    return Boolean(this.wheelZoom.profile && flight && this.mode === CameraMode.EXPLORE
+      && !this.isInJourney() && !this.flightSystem.flight && !this.approachActive
+      && !this.horizonActive && !this.crossingActive && !this.wheelZoomBlocked?.()
+      && !pointer.active && !pointer.rmbActive
+      && Math.hypot(flight.rmbThrustVelocity ?? flight.thrustVelocity ?? 0,
+        flight.rmbStrafeVelocity ?? flight.strafeVelocity ?? 0) <= 0.02);
+  }
+
+  handleWheelZoom(event) {
+    if (!this.wheelZoom.profile || event.target !== this.freeFlight.target) return false;
+    if (!this.canWheelZoom()) this.wheelZoom.cancel();
+    else {
+      this.camera.getWorldDirection(this.tempA);
+      this.wheelZoom.queue(event, this.position, this.tempA);
+    }
+    return true;
+  }
+
+  applyWheelZoom(delta) {
+    if (!this.canWheelZoom()) { this.wheelZoom.cancel(); return; }
+    const next = this.wheelZoom.advance(this.position, this.basePosition, delta);
+    if (!next) return;
+    this.tempB.subVectors(next, this.position);
+    const flight = this.exploreTravel;
+    if (flight.kind === "heliocentric") {
+      flight.position.copy(next);
+      flight.lookTarget.copy(this.currentTarget).add(this.tempB);
+      flight.syncOrbitFromPosition(next);
+      flight.started = true;
+      this.currentTarget.copy(flight.lookTarget);
+      this.lookTarget.copy(flight.lookTarget);
+    } else flight.displacement.add(this.tempB);
+    this.position.copy(next);
   }
 
   updateInspect(delta) {
@@ -829,7 +873,9 @@ export default class CameraDirector {
 
   // Main update(delta)
 
-  update(delta = 0.016) {
+  update(delta = 0.016, wheelDelta = delta) {
+    this.wheelDelta = wheelDelta;
+    if (!this.canWheelZoom()) this.wheelZoom.cancel();
     this.time += delta;
 
     const flight = this.flightSystem.flight;

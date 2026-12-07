@@ -1,11 +1,12 @@
 import * as THREE from "three";
+import { EarthNightSky } from "./EarthNightSky.js";
 import { PlanetaryOpticalSky } from "./PlanetaryOpticalSky.js";
 
 export const CELESTIAL_PROFILES = Object.freeze({
   space: { columns: 80, rows: 40, brightness: 0.9, seed: 81473 },
   galaxy: { columns: 45, rows: 40, brightness: 0.7, seed: 29137 },
   planetary: { columns: 60, rows: 40, brightness: 0.85, seed: 371921 },
-  // Neutral development-world placeholders: coverage only, not art direction.
+  // EARTH uses its dedicated sky; later development worlds retain coverage placeholders.
   environment: { columns: 40, rows: 30, brightness: 0.65, seed: 145981 },
   human: { columns: 40, rows: 30, brightness: 0.65, seed: 632041 },
   molecular: { columns: 40, rows: 30, brightness: 0.65, seed: 480217 },
@@ -20,6 +21,7 @@ export class CelestialStarfield {
     this.themeName = null;
     this.texture = this.createPointTexture();
     this.planetaryOpticalSky = null;
+    this.earthNightSky = null;
   }
 
   createPointTexture() {
@@ -45,6 +47,12 @@ export class CelestialStarfield {
     const profile = CELESTIAL_PROFILES[name];
     this.active = Boolean(profile);
     if (!profile) return;
+
+    if (name === "environment") {
+      this.earthNightSky = new EarthNightSky();
+      this.scene.add(this.earthNightSky.group);
+      return;
+    }
 
     if (name === "planetary") {
       this.planetaryOpticalSky = new PlanetaryOpticalSky();
@@ -96,6 +104,7 @@ export class CelestialStarfield {
   render(renderer, viewCamera, layerMask = viewCamera.layers.mask) {
     if (!this.active) return;
     this.planetaryOpticalSky?.setPixelRatio(renderer.getPixelRatio());
+    this.earthNightSky?.update(performance.now() / 1000, renderer.getPixelRatio());
     // Rotation/projection only: translation cannot approach or leave the sky.
     // Star positions remain fixed; the viewing camera stays at the sphere center.
     viewCamera.getWorldQuaternion(this.camera.quaternion);
@@ -106,6 +115,8 @@ export class CelestialStarfield {
   }
 
   clearStars() {
+    this.earthNightSky?.dispose();
+    this.earthNightSky = null;
     this.planetaryOpticalSky?.dispose();
     this.planetaryOpticalSky = null;
     for (const points of this.scene.children) {

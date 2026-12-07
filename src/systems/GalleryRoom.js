@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { plantsLocalPhotoPool } from "./PlantsLocalPreview.js";
 import { assignPhotos, loadCityTexture } from "./GalleryPhotos.js";
 import { COUNTRIES_PHOTOS, loadCountriesTexture, fitCountriesPhotos } from "./CountriesGalleryPhotos.js";
 import { SATELLITE_PHOTOS, loadSatelliteTexture, assignSatellitePhotos, fitSatellitePhotos } from "./SatelliteGalleryPhotos.js";
@@ -116,9 +117,13 @@ export class GalleryRoom {
       photos = assignPhotos(this.monitors, COUNTRIES_PHOTOS);
       this.monitors.forEach((monitor, i) => { monitor.userData.photo = photos[i]; });
     }
+    this.localPreview = false;
     if (SATELLITE_PHOTOS[content]) {
-      // Existing placeholder geometry is frozen before assigning real photographs.
-      photos = assignSatellitePhotos(this.monitors, SATELLITE_PHOTOS[content]);
+      // Geometry is already frozen. Repeat one combined pool with the existing policy.
+      const originals = SATELLITE_PHOTOS[content];
+      const pool = plantsLocalPhotoPool(content, originals);
+      this.localPreview = pool !== originals;
+      photos = assignSatellitePhotos(this.monitors, pool);
       this.monitors.forEach((monitor, i) => { monitor.userData.photo = photos[i]; });
     }
     if (content === "placeholders") {
@@ -147,6 +152,9 @@ export class GalleryRoom {
             monitor.add(screen);
             monitor.name = photo.city + " · " + photo.title + " · " + monitor.userData.number;
             monitor.userData.photoStatus = "ready";
+            // Ready photographs float without the oversized letterbox backing.
+            // Keep its geometry for collision tuning; selection targets the photo plane.
+            monitor.children[0].visible = false;
             if (content === "countries") fitCountriesPhotos([monitor]);
             fitSatellitePhotos([monitor]);
           }

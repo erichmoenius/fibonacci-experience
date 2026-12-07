@@ -33,7 +33,8 @@ const PLANETARY_FLIGHT_GUI = {
 // Unsaved session controls, like the theme's flight runtime: survive theme
 // switches, reset on page reload. Both rendered systems read this same object.
 const PLANETARY_AUDIO_SETTINGS = {
-  masterGain: 1, coronaBassGain: 1, starHighGain: 1, starEnergyGain: 1,
+  masterGain: 1, coronaBassGain: 1, dustMidGain: 1, dustHighGain: 1,
+  starHighGain: 1, starEnergyGain: 1,
 };
 
 export class PlanetaryTheme extends BaseTheme {
@@ -79,14 +80,18 @@ export class PlanetaryTheme extends BaseTheme {
     this.audioSettings = PLANETARY_AUDIO_SETTINGS;
     this.solarSystem.solarActivity.audioSettings = this.audioSettings;
     if (gui) {
-      this.audioFolder = gui.addFolder("Planetary Audio").close();
+      this.audioFolder = gui.addFolder("Planetary Audio");
       for (const [key, label] of [
-        ["masterGain", "Master Audio Gain"], ["coronaBassGain", "Corona Bass Gain"],
+        ["masterGain", "MASTER GAIN"], ["coronaBassGain", "BASS"],
+        ["dustMidGain", "MID"], ["dustHighGain", "HIGH"],
+      ]) this.audioFolder.add(this.audioSettings, key, 0, 2, 0.05).name(label).listen();
+      // Preserve the existing star tuning separately from dust band controls.
+      const stars = this.audioFolder.addFolder("Star response · advanced").close();
+      for (const [key, label] of [
         ["starHighGain", "Star High Gain"], ["starEnergyGain", "Star Energy Gain"],
-      ]) this.audioFolder.add(this.audioSettings, key, 0, 10, 0.1).name(label);
+      ]) stars.add(this.audioSettings, key, 0, 10, 0.1).name(label);
       this.solarFolder = gui.addFolder("Sun · Audio activity");
       const settings = this.solarSystem.solarActivity.settings;
-      this.solarFolder.add(settings, "response", 0, 1, 0.05).name("Audio response");
       this.solarFolder.add(settings, "eruptions").name("Solar eruptions");
       this.solarFolder.add(settings, "eruptionThreshold", 0.2, 0.7, 0.01).name("Eruption threshold");
       // Read-only A1 trace; no second audio sample and no visual parameter changes.
@@ -155,10 +160,12 @@ export class PlanetaryTheme extends BaseTheme {
     this.solarAudioDelta = delta;
     // Journeys/BIRTH retain the natural S3 Sun. No audio enters a transition.
     const audioEnabled = !this.journeyDirector?.isActive() && !this.transitSystem?.active;
+    this.solarSystem.solarActivity.eruptionEventsEnabled = audioEnabled
+      && this.journeyDirector?.cameraDirector?.mode === "explore";
     this.solarSystem.update(delta, state.audio,
       this.journeyDirector?.cameraDirector?.camera, audioEnabled);
     this.deepSpace.update(delta, state.audio,
-      audioEnabled && this.journeyDirector?.cameraDirector?.mode === "explore");
+      audioEnabled && this.journeyDirector?.cameraDirector?.mode === "explore", this.audioSettings);
     if (import.meta.env.DEV) this.blobAuraReference?.update(state.audio, time);
   }
 

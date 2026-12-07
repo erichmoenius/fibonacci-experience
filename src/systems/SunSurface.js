@@ -47,10 +47,22 @@ const FRAGMENT = /* glsl */ `
                    mix(hash3(i + vec3(0,1,1)).x, hash3(i + vec3(1,1,1)).x, f.x), f.y), f.z);
   }
   vec2 spot(vec3 n, vec3 center, float radius, float irregularity) {
-    float d = length(n - normalize(center)) / radius;
-    d *= 1.0 + irregularity;
-    return vec2(1.0 - smoothstep(0.62, 1.30, d),
-                1.0 - smoothstep(0.30, 0.62, d));
+    // A static, asymmetric field in the spot's own surface neighborhood.
+    // Distort the boundary, not the center; no time/camera-dependent sliding.
+    vec3 q = (n - normalize(center)) / radius;
+    vec3 warp = vec3(noise3(q * 2.3 + center * 7.0),
+                     noise3(q * 2.7 + center * 9.0 + 13.1),
+                     noise3(q * 2.1 + center * 5.0 + 27.4)) - 0.5;
+    float d = length(q + warp * 0.65 * smoothstep(0.0, 0.6, length(q)));
+    d *= 1.0 + irregularity * 0.5;
+    // Broken, anisotropic filaments rather than uniform radial rings/spokes.
+    float filaments = noise3(q * vec3(7.0, 3.5, 5.0) + warp * 2.0);
+    float penumbra = (1.0 - smoothstep(0.50, 1.30, d))
+      * mix(0.52, 1.0, smoothstep(0.20, 0.80, filaments));
+    // A compact full-depth core, separated from the wider filamentary skirt.
+    float coreEdge = d + (filaments - 0.5) * 0.16;
+    float umbra = 1.0 - smoothstep(0.28, 0.58, coreEdge);
+    return vec2(penumbra, umbra);
   }
   void main() {
     vec3 n = normalize(vLocalPosition);
@@ -87,7 +99,8 @@ const FRAGMENT = /* glsl */ `
     // Preserve anchored spot centers with gentle plasma flow at their boundaries.
     // Penumbra/umbra remain color-only: no displacement or crater geometry.
     float irregularity = (noise3(n * 32.0 + flow * 1.3 + vec3(t * 0.15, 19.4, 0.0)) - 0.5) * 0.34;
-    vec3 spotN = normalize(n + flow * 0.018);
+    // Fixed material coordinates rotate with the mesh; only spot edges evolve.
+    vec3 spotN = n;
     vec2 spots = vec2(0.0);
     spots = max(spots, spot(spotN, vec3(0.32, 0.18, 1.0), 0.105, irregularity));
     spots = max(spots, spot(spotN, vec3(0.45, 0.22, 1.0), 0.052, irregularity));
@@ -95,8 +108,17 @@ const FRAGMENT = /* glsl */ `
     spots = max(spots, spot(spotN, vec3(0.95, -0.19, -0.35), 0.090, irregularity));
     spots = max(spots, spot(spotN, vec3(-0.33, 0.31, -1.0), 0.125, irregularity));
     spots = max(spots, spot(spotN, vec3(-0.45, 0.27, -1.0), 0.045, irregularity));
-    color *= 1.0 - spots.x * 0.56;
-    color = mix(color, vec3(0.035, 0.006, 0.002), spots.y * 0.94);
+    // Two distinct warm layers; sample the existing plasma for internal detail
+    // without letting a lifted/neutral core wash out the sunspot structure.
+    float spotHeat = clamp(body * 0.65 + eddies * 0.35, 0.0, 1.0);
+    vec3 penumbraColor = mix(vec3(0.20, 0.052, 0.008),
+                             vec3(0.48, 0.18, 0.027), spotHeat);
+    vec3 umbraColor = mix(vec3(0.045, 0.010, 0.0015),
+                          vec3(0.080, 0.021, 0.0040), spotHeat);
+    // The broken outer mask restores the original bright photosphere exactly
+    // outside the spot; no additional circular halo or radial filament pattern.
+    color = mix(color, penumbraColor, spots.x * 0.82);
+    color = mix(color, umbraColor, spots.y * 0.94);
 
     float mu = max(dot(normalize(vViewNormal), normalize(-vViewPosition)), 0.0);
     float limb = 1.0 - uLimbDarkening * (1.0 - pow(mu, 0.65));

@@ -1,7 +1,7 @@
 import * as THREE from "three";
 
 const TAU = Math.PI * 2;
-const SEGMENTS = 40, SIDES = 6;
+const SEGMENTS = 40, SIDES = 6, STRANDS = 3;
 const unit = (v) => Number.isFinite(v) ? THREE.MathUtils.clamp(v, 0, 1) : 0;
 const audioGain = (v) => v === undefined ? 1 : Number.isFinite(v) ? THREE.MathUtils.clamp(v, 0, 10) : 0;
 // Amplify only the audio increment, with a soft diagnostic ceiling. Gain 1 is
@@ -19,6 +19,10 @@ export class SolarActivity {
     this.signals = { bass: 0, mid: 0, high: 0, energy: 0 };
     this.primed = false;
     this.cooldown = 0;
+    this.quietTime = 0;
+    this.nextQuietEvent = 14;
+    this.previousBass = 0;
+    this.eventCount = 0;
     this.time = 0;
     this.flow = sun.material.uniforms.uFlowAmount.value;
     this.brightness = sun.material.uniforms.uBrightness.value;
@@ -103,25 +107,51 @@ float solarField(vec3 p){
     this.axis = new THREE.Vector3();
     this.pool = Array.from({ length: 2 }, () => {
       const geometry = new THREE.BufferGeometry();
-      geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array((SEGMENTS + 1) * SIDES * 3), 3).setUsage(THREE.DynamicDrawUsage));
-      const indices = [];
-      for (let i = 0; i < SEGMENTS; i++) for (let j = 0; j < SIDES; j++) {
-        const a = i * SIDES + j, b = i * SIDES + (j + 1) % SIDES;
-        // Outward-facing winding: radial/tangent/axis form a right-handed frame.
-        indices.push(a, a + SIDES, b, b, a + SIDES, b + SIDES);
+      const count = (SEGMENTS + 1) * SIDES * STRANDS;
+      geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(count * 3), 3).setUsage(THREE.DynamicDrawUsage));
+      const uv = new Float32Array(count * 2), indices = [];
+      for (let strand = 0; strand < STRANDS; strand++) {
+        const start = strand * (SEGMENTS + 1) * SIDES;
+        for (let i = 0; i <= SEGMENTS; i++) for (let j = 0; j < SIDES; j++) {
+          const index = start + i * SIDES + j;
+          uv[index * 2] = i / SEGMENTS;
+          uv[index * 2 + 1] = j / SIDES;
+          if (i === SEGMENTS) continue;
+          const next = start + i * SIDES + (j + 1) % SIDES;
+          indices.push(index, index + SIDES, next, next, index + SIDES, next + SIDES);
+        }
       }
+      geometry.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
       geometry.setIndex(indices);
-      const material = new THREE.MeshBasicMaterial({ color: 0xff8b28, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false });
+      const material = new THREE.ShaderMaterial({
+        uniforms: { uAge: { value: 0 }, uOpacity: { value: 0 } },
+        vertexShader: `varying vec2 vPlasmaUV;
+          void main() { vPlasmaUV = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+        fragmentShader: `uniform float uAge, uOpacity; varying vec2 vPlasmaUV;
+          void main() {
+            float u = vPlasmaUV.x;
+            float flow = sin(u * 29.0 - uAge * 9.0 + sin(u * 13.0 - uAge * 3.0) * 1.7);
+            float lace = 0.5 + 0.5 * sin(u * 57.0 - uAge * 12.0 + cos(vPlasmaUV.y * 6.283) * 2.0);
+            float wisps = mix(1.0, smoothstep(0.12, 0.72, lace), smoothstep(0.4, 1.0, u));
+            float alpha = uOpacity * (0.55 + 0.45 * flow * flow) * wisps
+              * (1.0 - smoothstep(0.82, 1.0, u));
+            vec3 color = mix(vec3(1.0, 0.22, 0.025), vec3(1.0, 0.70, 0.22), 0.5 + 0.5 * flow);
+            gl_FragColor = vec4(color * 1.6, alpha);
+            #include <colorspace_fragment>
+          }`,
+        transparent: true, blending: THREE.AdditiveBlending,
+        depthTest: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false,
+      });
       const mesh = new THREE.Mesh(geometry, material);
-      mesh.name = 'SolarProminenceA1';
+      mesh.name = 'SolarEjectionS4';
       mesh.visible = false;
-      mesh.frustumCulled = false; // Tiny pool stays at the Sun; no dynamic bounds scan.
+      mesh.frustumCulled = false; // Two small bounded events; no per-frame bounds scan.
       sun.add(mesh);
-      return { mesh, age: 0, life: 4.5, normal: new THREE.Vector3(), tangent: new THREE.Vector3(), axis: new THREE.Vector3(), strength: 0 };
+      return { mesh, age: 0, life: 5, phase: 0, normal: new THREE.Vector3(), tangent: new THREE.Vector3(), axis: new THREE.Vector3(), strength: 0 };
     });
   }
 
-  spawn(camera, strength) {
+  spawn(camera, strength, ambient = false) {
     const event = this.pool.find((e) => !e.mesh.visible);
     if (!event || !camera) return;
     camera.getWorldPosition(this.view);
@@ -140,12 +170,19 @@ float solarField(vec3 p){
     event.tangent.crossVectors(this.view, event.normal).normalize();
     event.axis.crossVectors(event.normal, event.tangent).normalize();
     event.age = 0;
-    event.strength = strength;
+    event.life = ambient ? 4.8 : 5.6;
+    event.phase = angle;
+    event.strength = unit(strength);
+    event.mesh.material.uniforms.uOpacity.value = 0;
     event.mesh.visible = true;
-    this.cooldown = 6;
+    this.eventCount++;
+    this.cooldown = ambient ? 1.8 : 2.8;
+    this.quietTime = 0;
+    this.nextQuietEvent = 14 + Math.random() * 8;
   }
 
   update(delta, inputs, camera, enabled = true) {
+    const eventEnabled = enabled && this.eruptionEventsEnabled !== false;
     const master = audioGain(this.audioSettings?.masterGain);
     const coronaGain = audioGain(this.audioSettings?.coronaBassGain);
     this.audioTraceUpdateCount = (this.audioTraceUpdateCount ?? 0) + 1;
@@ -160,11 +197,19 @@ float solarField(vec3 p){
     this.cooldown = Math.max(0, this.cooldown - dt);
     const gain = enabled ? unit(this.settings.response) : 0;
     const bass = unit(inputs?.bass), energy = unit(inputs?.energy);
-    // AudioManager already detects the onset. Its smoothed FFT can rise over
-    // several frames; a second same-frame slope test discarded valid kicks.
-    if (dt > 0 && gain > 0 && this.primed && this.settings.eruptions && inputs?.kick
+    // Use the existing kick plus a bass threshold crossing, never another FFT.
+    const bassOnset = bass > this.settings.eruptionThreshold
+      && this.previousBass <= this.settings.eruptionThreshold;
+    if (dt > 0 && eventEnabled && gain > 0 && coronaGain > 0 && this.primed
+      && this.settings.eruptions && (inputs?.kick || bassOnset)
       && energy > 0.08 && bass > this.settings.eruptionThreshold && this.cooldown === 0) {
-      this.spawn(camera, bass * gain);
+      this.spawn(camera, unit((0.8 * bass + 0.2 * energy) * gain * master * coronaGain));
+    }
+    this.previousBass = bass;
+    if (eventEnabled && this.settings.eruptions && energy < 0.12) this.quietTime += dt;
+    else this.quietTime = 0;
+    if (eventEnabled && this.settings.eruptions && this.quietTime >= this.nextQuietEvent && this.cooldown === 0) {
+      this.spawn(camera, 0.12, true);
     }
     this.primed = enabled && dt > 0;
     for (const key of Object.keys(this.signals)) {
@@ -200,31 +245,43 @@ float solarField(vec3 p){
     for (const event of this.pool) {
       if (!event.mesh.visible) continue;
       event.age += dt;
-      if (!enabled || event.age >= event.life) {
+      if (!eventEnabled || !this.settings.eruptions || event.age >= event.life) {
         event.mesh.visible = false;
-        event.mesh.material.opacity = 0;
+        event.mesh.material.uniforms.uOpacity.value = 0;
         continue;
       }
       const p = event.age / event.life;
-      const growth = THREE.MathUtils.smoothstep(p, 0, 0.32);
-      const fade = 1 - THREE.MathUtils.smoothstep(p, 0.4, 1);
-      event.mesh.material.opacity = 0.80 * growth * fade;
+      const ignition = THREE.MathUtils.smoothstep(p, 0, 0.10);
+      const ejection = THREE.MathUtils.smoothstep(p, 0.04, 0.42);
+      const fade = 1 - THREE.MathUtils.smoothstep(p, 0.46, 1);
+      event.mesh.material.uniforms.uAge.value = event.age;
+      event.mesh.material.uniforms.uOpacity.value = (0.24 + event.strength * 0.58) * ignition * fade;
       const positions = event.mesh.geometry.attributes.position;
-      const height = (0.6 + event.strength * 0.8) * growth;
-      for (let i = 0; i <= SEGMENTS; i++) {
-        const u = i / SEGMENTS, arc = (u - 0.5) * 0.25;
-        const r = this.radius * 0.999 + Math.sin(Math.PI * u) * height;
-        // About 3.4 px wide at the home distance in a 1080p capture.
-        const tube = 0.09 * Math.sin(Math.PI * u) * growth;
-        for (let j = 0; j < SIDES; j++) {
-          const a = j / SIDES * TAU;
-          const radial = Math.cos(arc) * r + Math.cos(a) * tube;
-          const along = Math.sin(arc) * r;
-          const side = Math.sin(a) * tube;
-          positions.setXYZ(i * SIDES + j,
-            event.normal.x * radial + event.tangent.x * along + event.axis.x * side,
-            event.normal.y * radial + event.tangent.y * along + event.axis.y * side,
-            event.normal.z * radial + event.tangent.z * along + event.axis.z * side);
+      const height = this.radius * (0.10 + event.strength * 0.60) * ejection;
+      for (let strand = 0; strand < STRANDS; strand++) {
+        const strandPhase = event.phase + strand * 2.1;
+        const length = height * (1 - strand * 0.17);
+        for (let i = 0; i <= SEGMENTS; i++) {
+          const u = i / SEGMENTS;
+          // All tongues start at the same rotating surface footpoint. Rolling
+          // bends grow downstream; the root never detaches or follows the camera.
+          const curl = u * u;
+          const radial = this.radius * 0.999 + length * u;
+          const along = length * curl * (0.30 * Math.sin(strandPhase + event.age * 0.75 - u * 3.2) + 0.22);
+          const side = length * curl * 0.22 * Math.sin(strandPhase * 1.3 + u * 4.4 - event.age * 0.9);
+          const tube = this.radius * (0.012 + event.strength * 0.025)
+            * ignition * (1 + p * 0.8) * Math.pow(1 - u, 0.7)
+            * (0.75 + 0.25 * Math.sin(u * 17 - event.age * 5 + strandPhase));
+          for (let j = 0; j < SIDES; j++) {
+            const a = j / SIDES * TAU;
+            const tangentOffset = along + Math.cos(a) * tube;
+            const axisOffset = side + Math.sin(a) * tube;
+            const index = (strand * (SEGMENTS + 1) + i) * SIDES + j;
+            positions.setXYZ(index,
+              event.normal.x * radial + event.tangent.x * tangentOffset + event.axis.x * axisOffset,
+              event.normal.y * radial + event.tangent.y * tangentOffset + event.axis.y * axisOffset,
+              event.normal.z * radial + event.tangent.z * tangentOffset + event.axis.z * axisOffset);
+          }
         }
       }
       positions.needsUpdate = true;

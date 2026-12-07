@@ -1,4 +1,5 @@
 import { SolarWaltz } from "../systems/cinematic/SolarWaltz.js";
+import { themeWheelProfile } from "../systems/cinematic/WheelZoomIntent.js";
 import * as THREE from "three";
 import Stats from "stats.js";
 import GUI from "lil-gui";
@@ -11,6 +12,7 @@ import { ThemeStage } from "../graphics/ThemeStage.js";
 import { Loop } from "./Loop.js";
 import { DevHUD } from "./DevHUD.js";
 import { capturePlanetaryAudioTrace } from "./PlanetaryAudioTrace.js";
+import { FibonacciAudioReference } from "../dev/FibonacciAudioReference.js";
 
 import { ScrollController } from "../engine/ScrollController.js";
 import { ThemeManager } from "../engine/ThemeManager.js";
@@ -19,7 +21,7 @@ import { GalaxyTheme } from "../themes/GalaxyTheme.js";
 import { PlanetaryTheme } from "../themes/PlanetaryTheme.js";
 import { EnvironmentTheme } from "../themes/EnvironmentTheme.js";
 import { HumanTheme } from "../themes/HumanTheme.js";
-import { MolecularTheme } from "../themes/MolecularTheme.js";
+import { DigitalVitruvianTheme as MolecularTheme } from "../themes/DigitalVitruvianTheme.js";
 import { MoviesTheme } from "../themes/MoviesTheme.js";
 import { SpaceTheme } from "../themes/SpaceTheme.js";
 
@@ -148,6 +150,14 @@ export class App {
         console.log("Journey 3 COMPLETE: OUR WORLD exploration");
       }
       this.cameraDirector.finishTravel(this.journeyDirector.getJourney()?.id !== "planetary-environment");
+      const originReturn = this.journeyDirector.getJourney();
+      if (originReturn?.id === "molecular-space" && originReturn.completed && !originReturn.cancelled
+        && this.themeManager.activeThemeName === "space" && originReturn.arrivalTheme === this.themeManager.activeTheme
+        && this.cameraDirector.mode === "explore" && !this.transitSystem.isActive()) {
+        originReturn.onSuccessfulArrival?.();
+        originReturn.onSuccessfulArrival = null;
+        originReturn.arrivalTheme = null;
+      }
       if (this.journeyDirector.getJourney()?.id === "galaxy-planetary") this.startSolarWaltz?.();
     };
 
@@ -173,6 +183,13 @@ export class App {
           "Journey destination theme is unavailable:",
           destinationTheme,
         );
+        if (this.journeyDirector.getJourney()?.id === "molecular-space") {
+          this.cameraDirector.finishTravel();
+          this.journeyDirector.stop();
+          this.transitSystem.stop();
+          this.cameraDirector.returnHome(this.themeManager.activeTheme.getHomePose(), true);
+          this.renderer.fadeIn(0.3);
+        }
         if (this.journeyDirector.getJourney()?.id === "planetary-environment") {
           this.cameraDirector.finishTravel();
           this.journeyDirector.stop();
@@ -202,7 +219,7 @@ export class App {
       this.themeManager.activate(destinationTheme);
       if (galaxyJourney) this.renderer.journey2Dissolve?.setDestination(this.themeManager.activeTheme?.solarSystem?.sun);
       this.applyActiveThemeFlight();
-      if (this.themeManager.activeTheme.earthGateway) {
+      if (this.themeManager.activeTheme.earthGateway || destinationTheme === "human" || destinationTheme === "molecular" || destinationTheme === "space") {
         this.initializeActiveTheme();
         this.journeyDirector.gatewayReady = false;
       }
@@ -218,7 +235,11 @@ export class App {
         this.themeManager.activeTheme.getGateways(),
       );
 
-      const pose = this.themeManager.activeTheme?.getHomePose();
+      const originReturn = this.journeyDirector.getJourney()?.id === "molecular-space"
+        ? this.journeyDirector.getJourney() : null;
+      const pose = this.themeManager.activeTheme?.getHomePose?.() ?? (originReturn ? {
+        position: this.cameraDirector.homePosition.clone(), lookTarget: this.cameraDirector.homeLookTarget.clone(),
+      } : null);
 
       if (pose) {
         if (earthJourney) {
@@ -233,6 +254,7 @@ export class App {
       }
 
       if (!earthJourney && !galaxyJourney) this.renderer.fadeIn(this.journeyDirector.getJourney()?.birthFadeDuration ?? 3);
+      if (originReturn && destinationTheme === "space" && pose) originReturn.arrivalTheme = this.themeManager.activeTheme;
     };
 
     console.log("🎬 Cinematic system initialized");
@@ -246,6 +268,7 @@ export class App {
     this.gui = new GUI();
 
     this.gui.title("Hero Core");
+    if (import.meta.env.DEV) this.audioReferenceLab = new FibonacciAudioReference(this);
 
     // ------------------------------------------------
     // 🎧 AUDIO
@@ -458,10 +481,12 @@ export class App {
     // ------------------------------------------------
 
     const cinematic = this.gui.addFolder("🎬 Cinematic");
+    this.cinematicFolder = cinematic;
 
     cinematic.add(this.cinematic, "parallaxStrength", 0, 1, 0.01);
 
     cinematic.add(this.cinematic, "masterBoost", 0, 3, 0.01);
+    this.syncThemeGUI();
 
     // ------------------------------------------------
     // 🎧 AUDIO
@@ -628,6 +653,11 @@ export class App {
           !this.journeyDirector.isActive() &&
           this.themeManager.activeTheme?.handleInspectionWheel?.(e, this.camera, this.renderer.renderer.domElement)
         ) {
+          this.cameraDirector.wheelZoom.cancel();
+          e.preventDefault();
+          return;
+        }
+        if (this.cameraDirector.handleWheelZoom(e)) {
           e.preventDefault();
           return;
         }
@@ -862,6 +892,7 @@ export class App {
       journeyGateway.crossing,
       journeyGateway.destinationTheme,
     );
+    if (import.meta.env.DEV) this.audioReferenceLab?.syncVisibility();
   }
 
   resetAcceptanceClick() {
@@ -991,7 +1022,7 @@ export class App {
   switchDevelopmentTheme(themeName) {
     this.stopSolarWaltz?.();
     this.renderer.clearJourney2Dissolve?.();
-    if (this.journeyDirector.getJourney?.()?.id === "planetary-environment") this.renderer.fadeIn(0.3);
+    if (["planetary-environment", "molecular-space"].includes(this.journeyDirector.getJourney?.()?.id)) this.renderer.fadeIn(0.3);
     this.cameraDirector.cancel();
     this.cameraDirector.finishTravel();
     this.journeyDirector.stop();
@@ -1027,10 +1058,14 @@ export class App {
     this.flightGUITheme?.disposeFlightGUI();
     const theme = this.themeManager.activeTheme;
     this.cameraDirector.setExploreTravel(theme?.flight ?? null);
+    this.cameraDirector.wheelZoom.configure(themeWheelProfile(theme, this.themeManager.activeThemeName));
+    this.cameraDirector.wheelZoomBlocked = () => this.journeyDirector.isActive()
+      || this.transitSystem.active || Boolean(this.solarWaltz);
     if (!theme) return;
     theme.initializeFlightControls({
       cameraDirector: this.cameraDirector,
       journeyDirector: this.journeyDirector,
+      beginGatewayJourney: gateway => this.beginGatewayJourney(gateway),
       notify: (text) => this.showNotification(text),
     });
     this.flightGUITheme = theme;
@@ -1081,7 +1116,16 @@ export class App {
   // 🌍 ENVIRONMENT
   // ------------------------------------------------
 
+  syncThemeGUI() {
+    const themeName = this.themeManager.activeThemeName;
+    if (!this.cinematicFolder || this.guiThemeName === themeName) return;
+    this.guiThemeName = themeName;
+    // These two legacy controls keep their values/implementations in every theme.
+    this.cinematicFolder.show(themeName !== "planetary");
+  }
+
   updateEnvironment() {
+    this.syncThemeGUI();
     const theme = this.themeManager.activeTheme;
 
     const env = theme?.getEnvironment ? theme.getEnvironment() : {};
@@ -1102,6 +1146,23 @@ export class App {
       planetarySky.updateAudio(starAudio, this.time,
         !this.journeyDirector.isActive() && !this.transitSystem.active && !this.solarWaltz,
         theme.audioSettings);
+    }
+    const earthSky = this.renderer.celestialStarfield.earthNightSky;
+    if (earthSky) {
+      // A read-only reference for Earth GUI diagnostics; the renderer owns the sky.
+      theme.nightSkyAudio = earthSky;
+      earthSky.audioTraceRawInput = this.audioState;
+      earthSky.setAudioDebug(theme.earthAudioDebug?.audioDebug===true);
+      earthSky.setMilkyWayRenderTest(theme.earthAudioDebug?.milkyWayRenderTest===true);
+      const skyAudio = this.audio.source && this.audio.audioContext?.state === "running"
+        ? this.audioState : undefined;
+      earthSky.audioInputStatus = !this.audio.source ? "No audio source"
+        : this.audio.audioContext?.state !== "running" ? "Context not running"
+        : this.journeyDirector.isActive() || this.transitSystem.active ? "Journey hold"
+        : theme.galleryInteraction?.opened ? "Gallery hold" : "Live input";
+      earthSky.updateAudio(skyAudio, this.time,
+        !this.journeyDirector.isActive() && !this.transitSystem.active
+        && !theme.galleryInteraction?.opened, theme.earthAudioSettings);
     }
     this.renderer.setBloomEnabled(this.themeManager.activeThemeName === "planetary");
     // CelestialStarfield is only the distant sky. Themes may keep the legacy
@@ -1304,7 +1365,8 @@ export class App {
     // update. Other journeys preserve their established camera-first ordering.
     if (descentJourney) this.journeyDirector.update(this.cameraDirector.getPosition(), descentDelta);
     this.updateSolarWaltz?.();
-    this.cameraDirector.update(descentJourney?.completed ? 0 : journeyCameraDelta);
+    this.cameraDirector.update(descentJourney?.completed ? 0 : journeyCameraDelta,
+      Math.max(0, Math.min(this.time - previousFrameTime, 0.1)));
     this.journeyDirector.timeline?.samplePresentation(this.cameraDirector.journey);
     if (this.solarWaltz?.completed) this.stopSolarWaltz();
 
@@ -1317,6 +1379,7 @@ export class App {
     if (!descentJourney) this.journeyDirector.update(this.cameraDirector.getPosition(), descentDelta);
 
     this.transitSystem.update(0.016);
+    if (import.meta.env.DEV) this.audioReferenceLab?.update(this.audioState, this.time);
 
     this.updateEnvironment();
 

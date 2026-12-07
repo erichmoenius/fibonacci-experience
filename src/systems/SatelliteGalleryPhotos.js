@@ -24,6 +24,7 @@ export const SATELLITE_PHOTOS = Object.freeze(Object.fromEntries(
   ])));
 
 export function loadSatelliteTexture(photo, signal) {
+  if (photo.localPreview) return loadCityTexture(photo, signal, "/__plants-local-preview/");
   const localPath = photo.previewPath ?? photo.localPath;
   const base = localPath ? `/gallery-previews/${photo.collection}/`
     : `https://media.thefridolin.com/theme-04-environment/${photo.collection}/`;

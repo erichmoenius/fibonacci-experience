@@ -44,6 +44,10 @@ const DUST_CLASSES = Object.freeze({
   far: Object.freeze({ extent: [245, 150, 260], size: [0.45, 0.9], brightness: [0.16, 0.42], sizeCap: 1.35 }),
 });
 
+// Theme-local visual gains; raw AudioManager snapshots remain untouched.
+const dustAudioGain = value => value === undefined ? 1
+  : Number.isFinite(value) ? THREE.MathUtils.clamp(value, 0, 2) : 0;
+
 function chooseWeighted(random, entries) {
   const selection = random();
   let accumulated = 0;
@@ -262,7 +266,7 @@ export class PlanetaryDeepSpace {
         this.blueCloud = points;
         this.blueCloudRest = generated.geometry.attributes.position.array.slice();
         generated.geometry.attributes.position.setUsage(THREE.DynamicDrawUsage);
-        generated.geometry.boundingSphere.radius += 12;
+        generated.geometry.boundingSphere.radius += 44;
         this.blueCloudDrive = 0;
         this.blueCloudTime = 0;
         this.blueCloudActive = false;
@@ -273,7 +277,7 @@ export class PlanetaryDeepSpace {
         this.redCloudRest = generated.geometry.attributes.position.array.slice();
         this.redCloudCenter = [...region.center];
         generated.geometry.attributes.position.setUsage(THREE.DynamicDrawUsage);
-        generated.geometry.boundingSphere.radius += 12;
+        generated.geometry.boundingSphere.radius += 44;
         this.redCloudDrive = 0;
         this.redCloudTime = 0;
         this.redCloudActive = false;
@@ -483,8 +487,8 @@ export class PlanetaryDeepSpace {
     return geometry;
   }
 
-  update(delta, audio, enabled = true) {
-    this.updateRedCloud(delta, audio, enabled);
+  update(delta, audio, enabled = true, settings) {
+    this.updateRedCloud(delta, audio, enabled, settings);
     const position = this.blueCloud.geometry.attributes.position;
     const rest = this.blueCloudRest;
     // Keep cinematic states at the original seeded checkpoint appearance.
@@ -501,10 +505,12 @@ export class PlanetaryDeepSpace {
     this.blueCloudActive = true;
     const dt = Number.isFinite(delta) ? THREE.MathUtils.clamp(delta, 0, 0.1) : 0;
     const unit = value => Number.isFinite(value) ? THREE.MathUtils.clamp(value, 0, 1) : 0;
-    const target = 0.75 * unit(audio?.high) + 0.25 * unit(audio?.energy);
-    const rate = target > this.blueCloudDrive ? 1 / 0.035 : 1 / 0.45;
+    // Keep full peaks; lower the valleys before the faster percussion envelope.
+    const target = Math.pow(0.75 * unit(audio?.high) + 0.25 * unit(audio?.energy), 1.45);
+    const rate = target > this.blueCloudDrive ? 1 / 0.022 : 1 / 0.20;
     this.blueCloudDrive += (target - this.blueCloudDrive) * (1 - Math.exp(-dt * rate));
-    const drive = this.blueCloudDrive;
+    const drive = this.blueCloudDrive * dustAudioGain(settings?.masterGain)
+      * dustAudioGain(settings?.dustHighGain);
     // Blob/Sun principle: advect a layered field using integrated time, so
     // changes of musical speed never jump an absolute procedural clock.
     this.blueCloudTime += dt * (0.16 + 2.4 * drive);
@@ -525,7 +531,7 @@ export class PlanetaryDeepSpace {
     position.needsUpdate = true;
   }
 
-  updateRedCloud(delta, audio, enabled) {
+  updateRedCloud(delta, audio, enabled, settings) {
     const position = this.redCloud.geometry.attributes.position;
     const rest = this.redCloudRest;
     if (!enabled) {
@@ -541,10 +547,12 @@ export class PlanetaryDeepSpace {
     this.redCloudActive = true;
     const dt = Number.isFinite(delta) ? THREE.MathUtils.clamp(delta, 0, 0.1) : 0;
     const unit = value => Number.isFinite(value) ? THREE.MathUtils.clamp(value, 0, 1) : 0;
-    const target = 0.8 * unit(audio?.mid) + 0.2 * unit(audio?.energy);
-    const rate = target > this.redCloudDrive ? 1 / 0.12 : 1 / 0.9;
+    // A gentler curve retains vocal phrases while giving pauses room to settle.
+    const target = Math.pow(0.8 * unit(audio?.mid) + 0.2 * unit(audio?.energy), 1.2);
+    const rate = target > this.redCloudDrive ? 1 / 0.09 : 1 / 0.60;
     this.redCloudDrive += (target - this.redCloudDrive) * (1 - Math.exp(-dt * rate));
-    const drive = this.redCloudDrive;
+    const drive = this.redCloudDrive * dustAudioGain(settings?.masterGain)
+      * dustAudioGain(settings?.dustMidGain);
     // Slower integrated advection and broader folds than blue's high shimmer.
     this.redCloudTime += dt * (0.1 + 0.95 * drive);
     const t = this.redCloudTime;
